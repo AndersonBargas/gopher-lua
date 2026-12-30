@@ -143,11 +143,23 @@ func (nm LNumber) Format(f fmt.State, c rune) {
 type LTable struct {
 	Metatable LValue
 
-	array   []LValue
-	dict    map[LValue]LValue
-	strdict map[string]LValue
-	keys    []LValue
-	k2i     map[LValue]int
+	array []LValue
+	dict  map[LValue]LValue // every key that is neither a string nor in array
+
+	// The string keys, in the order in which they came. A key that was set to
+	// nil keeps its place. index finds them once they are more than fewFields.
+	fields []strField
+	index  map[string]int32
+	shared bool // fields and index also belong to another table: copy, then write
+
+	// The order of all keys outside array, only for a table that has a dict.
+	keys []LValue
+	k2i  map[LValue]int
+}
+
+type strField struct {
+	key   string
+	value LValue
 }
 
 func (tb *LTable) String() string   { return fmt.Sprintf("table: %p", tb) }
