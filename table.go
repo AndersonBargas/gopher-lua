@@ -3,6 +3,10 @@ package lua
 const defaultArrayCap = 32
 const defaultHashCap = 32
 
+// fewFields is how many string keys are looked for one by one. Up to there that
+// is faster than a map, and takes much less memory.
+const fewFields = 12
+
 type lValueArraySorter struct {
 	L      *LState
 	Fn     *LFunction
@@ -41,7 +45,7 @@ func newLTable(acap int, hcap int) *LTable {
 		tb.array = make([]LValue, 0, acap)
 	}
 	if hcap != 0 {
-		tb.strdict = make(map[string]LValue, hcap)
+		tb.fields = make([]strField, 0, hcap)
 	}
 	return tb
 }
@@ -200,24 +204,49 @@ func (tb *LTable) RawSetInt(key int, value LValue) {
 
 // RawSetString sets a given LValue to a given string index without the __newindex metamethod.
 func (tb *LTable) RawSetString(key string, value LValue) {
-	if tb.strdict == nil {
-		tb.strdict = make(map[string]LValue, defaultHashCap)
+	i := tb.field(key)
+	if i < 0 && value == LNil {
+		return
 	}
-	if tb.keys == nil {
-		tb.keys = []LValue{}
-		tb.k2i = map[LValue]int{}
+	if i >= 0 {
+		tb.fields[i].value = value
+		return
 	}
-
-	if value == LNil {
-		// TODO tb.keys and tb.k2i should also be removed
-		delete(tb.strdict, key)
-	} else {
-		tb.strdict[key] = value
-		lkey := LString(key)
-		if _, ok := tb.k2i[lkey]; !ok {
-			tb.k2i[lkey] = len(tb.keys)
-			tb.keys = append(tb.keys, lkey)
+	tb.fields = append(tb.fields, strField{key, value})
+	if tb.index != nil {
+		tb.index[key] = int32(len(tb.fields) - 1)
+	} else if len(tb.fields) > fewFields {
+		tb.index = make(map[string]int32, cap(tb.fields))
+		for i, f := range tb.fields {
+			tb.index[f.key] = int32(i)
 		}
+	}
+	if tb.dict != nil {
+		tb.order(LString(key))
+	}
+}
+
+// field is where a string key is, or -1.
+func (tb *LTable) field(key string) int {
+	if tb.index != nil {
+		if i, ok := tb.index[key]; ok {
+			return int(i)
+		}
+		return -1
+	}
+	for i := range tb.fields {
+		if tb.fields[i].key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// order notes a new key of a table that has a dict.
+func (tb *LTable) order(key LValue) {
+	if _, ok := tb.k2i[key]; !ok {
+		tb.k2i[key] = len(tb.keys)
+		tb.keys = append(tb.keys, key)
 	}
 }
 
@@ -228,11 +257,12 @@ func (tb *LTable) RawSetH(key LValue, value LValue) {
 		return
 	}
 	if tb.dict == nil {
-		tb.dict = make(map[LValue]LValue, len(tb.strdict))
-	}
-	if tb.keys == nil {
-		tb.keys = []LValue{}
-		tb.k2i = map[LValue]int{}
+		tb.dict = make(map[LValue]LValue)
+		tb.k2i = make(map[LValue]int, len(tb.fields)+1)
+		tb.keys = make([]LValue, 0, len(tb.fields)+1)
+		for _, f := range tb.fields {
+			tb.order(LString(f.key))
+		}
 	}
 
 	if value == LNil {
@@ -240,10 +270,7 @@ func (tb *LTable) RawSetH(key LValue, value LValue) {
 		delete(tb.dict, key)
 	} else {
 		tb.dict[key] = value
-		if _, ok := tb.k2i[key]; !ok {
-			tb.k2i[key] = len(tb.keys)
-			tb.keys = append(tb.keys, key)
-		}
+		tb.order(key)
 	}
 }
 
@@ -262,13 +289,7 @@ func (tb *LTable) RawGet(key LValue) LValue {
 			return tb.array[index]
 		}
 	case LString:
-		if tb.strdict == nil {
-			return LNil
-		}
-		if ret, ok := tb.strdict[string(v)]; ok {
-			return ret
-		}
-		return LNil
+		return tb.RawGetString(string(v))
 	}
 	if tb.dict == nil {
 		return LNil
@@ -294,13 +315,7 @@ func (tb *LTable) RawGetInt(key int) LValue {
 // RawGet returns an LValue associated with a given key without __index metamethod.
 func (tb *LTable) RawGetH(key LValue) LValue {
 	if s, sok := key.(LString); sok {
-		if tb.strdict == nil {
-			return LNil
-		}
-		if v, vok := tb.strdict[string(s)]; vok {
-			return v
-		}
-		return LNil
+		return tb.RawGetString(string(s))
 	}
 	if tb.dict == nil {
 		return LNil
@@ -313,11 +328,8 @@ func (tb *LTable) RawGetH(key LValue) LValue {
 
 // RawGetString returns an LValue associated with a given key without __index metamethod.
 func (tb *LTable) RawGetString(key string) LValue {
-	if tb.strdict == nil {
-		return LNil
-	}
-	if v, vok := tb.strdict[string(key)]; vok {
-		return v
+	if i := tb.field(key); i >= 0 {
+		return tb.fields[i].value
 	}
 	return LNil
 }
@@ -331,11 +343,9 @@ func (tb *LTable) ForEach(cb func(LValue, LValue)) {
 			}
 		}
 	}
-	if tb.strdict != nil {
-		for k, v := range tb.strdict {
-			if v != LNil {
-				cb(LString(k), v)
-			}
+	for _, f := range tb.fields {
+		if f.value != LNil {
+			cb(LString(f.key), f.value)
 		}
 	}
 	if tb.dict != nil {
@@ -366,7 +376,10 @@ func (tb *LTable) Next(key LValue) (LValue, LValue) {
 				}
 			}
 			if tb.array == nil || index == len(tb.array) {
-				if (tb.dict == nil || len(tb.dict) == 0) && (tb.strdict == nil || len(tb.strdict) == 0) {
+				if tb.dict == nil {
+					return tb.nextField(0)
+				}
+				if len(tb.keys) == 0 {
 					return LNil, LNil
 				}
 				key = tb.keys[0]
@@ -377,10 +390,24 @@ func (tb *LTable) Next(key LValue) (LValue, LValue) {
 		}
 	}
 
+	if tb.dict == nil {
+		s, _ := key.(LString)
+		return tb.nextField(max(tb.field(string(s)), 0) + 1)
+	}
 	for i := tb.k2i[key] + 1; i < len(tb.keys); i++ {
 		key := tb.keys[i]
 		if v := tb.RawGetH(key); v != LNil {
 			return key, v
+		}
+	}
+	return LNil, LNil
+}
+
+// nextField is the first field from a place on that is not nil.
+func (tb *LTable) nextField(from int) (LValue, LValue) {
+	for i := from; i < len(tb.fields); i++ {
+		if f := tb.fields[i]; f.value != LNil {
+			return LString(f.key), f.value
 		}
 	}
 	return LNil, LNil
