@@ -150,6 +150,7 @@ type LTable struct {
 	// nil keeps its place. index finds them once they are more than fewFields.
 	fields []strField
 	index  map[string]int32
+	shared bool // fields and index also belong to another table: copy, then write
 
 	// The order of all keys outside array, only for a table that has a dict.
 	keys []LValue

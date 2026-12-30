@@ -208,6 +208,9 @@ func (tb *LTable) RawSetString(key string, value LValue) {
 	if i < 0 && value == LNil {
 		return
 	}
+	if tb.shared {
+		tb.own()
+	}
 	if i >= 0 {
 		tb.fields[i].value = value
 		return
@@ -248,6 +251,34 @@ func (tb *LTable) order(key LValue) {
 		tb.k2i[key] = len(tb.keys)
 		tb.keys = append(tb.keys, key)
 	}
+}
+
+// own gives the table fields that no other table has.
+func (tb *LTable) own() {
+	tb.fields = append(make([]strField, 0, len(tb.fields)+1), tb.fields...)
+	if tb.index != nil {
+		index := make(map[string]int32, len(tb.index)+1)
+		for k, i := range tb.index {
+			index[k] = i
+		}
+		tb.index = index
+	}
+	tb.shared = false
+}
+
+// Share says that Copy will be used. Until it is written to again, a shared
+// table may be read and copied by several goroutines at once.
+func (tb *LTable) Share() { tb.shared = true }
+
+// Copy makes a table with the same string keys as a shared one. It costs one
+// small allocation, and each of the two gets fields of its own only when it is
+// written to. The values are the same ones, and there is no array, no other key
+// and no metatable in the copy.
+func (tb *LTable) Copy() *LTable {
+	if !tb.shared {
+		panic("lua: Copy of a table that is not shared")
+	}
+	return &LTable{Metatable: LNil, fields: tb.fields, index: tb.index, shared: true}
 }
 
 // RawSetH sets a given LValue to a given index without the __newindex metamethod.

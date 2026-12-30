@@ -2,17 +2,21 @@ package lua
 
 import (
 	"fmt"
+	"maps"
 	"math/rand"
 	"slices"
+	"sync"
 	"testing"
 )
 
 // A table must behave as one that keeps its keys in maps, with any number of
-// them.
+// them, whether its fields are shared or not.
 func TestTableFieldsAgreeWithAMap(t *testing.T) {
 	for seed := range int64(300) {
 		r := rand.New(rand.NewSource(seed))
 		tb, want, order := newLTable(0, r.Intn(4)), map[LValue]LValue{}, []LValue{}
+		var others []*LTable // copies, which no later change may reach
+		var then []map[LValue]LValue
 		for step := range 200 {
 			var key LValue = LString(fmt.Sprint("k", r.Intn(1+int(seed)%40)))
 			if seed%3 == 0 && r.Intn(4) == 0 {
@@ -32,6 +36,11 @@ func TestTableFieldsAgreeWithAMap(t *testing.T) {
 				tb.RawSetString(string(s), value)
 			} else {
 				tb.RawSet(key, value)
+			}
+			if tb.dict == nil && r.Intn(20) == 0 {
+				tb.Share()
+				others, then = append(others, tb), append(then, maps.Clone(want))
+				tb = tb.Copy()
 			}
 		}
 		check := func(tb *LTable, want map[LValue]LValue) {
@@ -70,6 +79,52 @@ func TestTableFieldsAgreeWithAMap(t *testing.T) {
 			}
 		}
 		check(tb, want)
+		for i, o := range others {
+			check(o, then[i])
+		}
+	}
+}
+
+// Two programs change what they got of the same record at the same time.
+func TestSharedFieldsAmongGoroutines(t *testing.T) {
+	record := newLTable(0, 3)
+	for i := range 20 {
+		record.RawSetString(fmt.Sprint("f", i), LNumber(i))
+	}
+	record.Share()
+	var all sync.WaitGroup
+	for g := range 8 {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			for range 200 {
+				mine := record.Copy()
+				if mine.RawGetString("f3") != LNumber(3) {
+					t.Error("a change of another came in")
+				}
+				mine.RawSetString("f3", LNumber(100+g))
+				mine.RawSetString("new", LTrue)
+				if mine.RawGetString("f3") != LNumber(100+g) || mine.RawGetString("f19") != LNumber(19) {
+					t.Error("a change was lost")
+				}
+			}
+		}()
+	}
+	all.Wait()
+	if record.RawGetString("f3") != LNumber(3) || record.RawGetString("new") != LNil {
+		t.Fatal("the record changed")
+	}
+}
+
+func BenchmarkRowsOfARecord(b *testing.B) {
+	record := newLTable(0, 6)
+	for i := range 6 {
+		record.RawSetString(fmt.Sprint("field", i), LNumber(i))
+	}
+	record.Share()
+	b.ReportAllocs()
+	for range b.N {
+		_ = record.Copy().RawGetString("field5")
 	}
 }
 
