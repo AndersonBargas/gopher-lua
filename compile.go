@@ -766,9 +766,11 @@ func compileAssignStmtRight(context *funcContext, stmt *ast.AssignStmt, reg int,
 			expr = stmt.Rhs[namesassigned]
 		}
 		idx := reg
-		if lennames > 1 {
+		_, logical := expr.(*ast.LogicalOpExpr)
+		if lennames > 1 || lenexprs > 1 || logical && ec.ctype == ecLocal {
 			// Every expression is evaluated before anything is assigned, so each value
-			// waits in a register of its own.
+			// waits in a register of its own. An "and" or "or" needs one too: where it
+			// stops early, it leaves its value there and not in the local.
 			reg += compileExpr(context, reg, expr, ecnone(0))
 			ac.valuerk = idx
 			ac.needmove = true

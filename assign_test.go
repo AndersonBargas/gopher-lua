@@ -4,7 +4,7 @@ import "testing"
 
 // Lua evaluates all expressions before it assigns any (5.1 manual, 2.4.3).
 func TestMultipleAssignmentEvaluatesFirst(t *testing.T) {
-	for _, test := range []struct{ name, source, want string }{
+	runAssignments(t, []assignment{
 		{"swap", `local a, b = 1, 2; a, b = b, a; return a .. " " .. b`, "2 1"},
 		{"rotate", `local a, b, c = 1, 2, 3; a, b, c = b, c, a; return a .. " " .. b .. " " .. c`, "2 3 1"},
 		{"constant, then the old value", `local a, b = 1, 2; a, b = 5, a; return a .. " " .. b`, "5 1"},
@@ -22,9 +22,29 @@ func TestMultipleAssignmentEvaluatesFirst(t *testing.T) {
 		{"a call sees the old value", `local a, b = 1, 2; local function f() return a end; a, b = 5, f(); return a .. " " .. b`, "5 1"},
 		{"a call changes a value already read", `local a, b, o = 1, 2, {}; local function f() a = 7; return 3 end; o.x, b = a, f(); return o.x .. " " .. b`, "1 3"},
 		{"and, or", `local a, b = nil, 2; a, b = a or b, a and b; return a .. " " .. tostring(b)`, "2 nil"},
+		{"one target and a call", `local a, o = 1, {}; local function f() a = 7 end; o.x = a, f(); return o.x .. " " .. a`, "1 7"},
 		{"globals", `x, y = 1, 2; x, y = y, x; return x .. " " .. y`, "2 1"},
 		{"upvalues", `local a, b = 1, 2; local function f() a, b = b, a end; f(); return a .. " " .. b`, "2 1"},
-	} {
+	})
+}
+
+// An "and" that stops early gives the value it stopped at.
+func TestAssignmentOfAndOr(t *testing.T) {
+	runAssignments(t, []assignment{
+		{"a call that gives false", `local function f() return false end; local y = 42; y = f() and 5; return tostring(y)`, "false"},
+		{"a field that is missing", `local t, x = {}, 42; x = t.missing and 9; return tostring(x)`, "nil"},
+		{"goes on", `local function f() return true end; local y = 42; y = f() and 5; return tostring(y)`, "5"},
+		{"or stops early", `local function f() return 7 end; local y = 42; y = f() or 5; return tostring(y)`, "7"},
+		{"of itself", `local y = 42; y = y and y + 1 or 0; return tostring(y)`, "43"},
+		{"nested", `local function f() return false end; local y = 42; y = (f() and 5) or (f() and 6); return tostring(y)`, "false"},
+	})
+}
+
+type assignment struct{ name, source, want string }
+
+func runAssignments(t *testing.T, tests []assignment) {
+	t.Helper()
+	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			L := NewState()
 			defer L.Close()
