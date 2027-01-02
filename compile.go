@@ -689,6 +689,14 @@ func compileStmt(context *funcContext, stmt ast.Stmt, isLastStmt bool) { // {{{
 func compileAssignStmtLeft(context *funcContext, stmt *ast.AssignStmt) (int, []*assigncontext) { // {{{
 	reg := context.RegTop()
 	acs := make([]*assigncontext, 0, len(stmt.Lhs))
+	assigned := map[int]bool{} // the locals that a multiple assignment writes to
+	if len(stmt.Lhs) > 1 {
+		for _, lhs := range stmt.Lhs {
+			if id, ok := lhs.(*ast.IdentExpr); ok && getIdentRefType(context, context, id) == ecLocal {
+				assigned[context.FindLocalVar(id.Value)] = true
+			}
+		}
+	}
 	for _, lhs := range stmt.Lhs {
 		switch st := lhs.(type) {
 		case *ast.IdentExpr:
@@ -705,7 +713,13 @@ func compileAssignStmtLeft(context *funcContext, stmt *ast.AssignStmt) (int, []*
 			acs = append(acs, &assigncontext{ec, 0, 0, false, false})
 		case *ast.AttrGetExpr:
 			ac := &assigncontext{&expcontext{ecTable, regNotDefined, 0}, 0, 0, false, false}
-			compileExprWithKMVPropagation(context, st.Object, &reg, &ac.ec.reg)
+			if id, ok := st.Object.(*ast.IdentExpr); ok && assigned[context.FindLocalVar(id.Value)] {
+				// The table is the one from before the assignment: keep it apart.
+				ac.ec.reg = reg
+				reg += compileExpr(context, reg, st.Object, ecnone(0))
+			} else {
+				compileExprWithKMVPropagation(context, st.Object, &reg, &ac.ec.reg)
+			}
 			ac.keyrk = reg
 			reg += compileExpr(context, reg, st.Key, ecnone(0))
 			if _, ok := st.Key.(*ast.StringExpr); ok {
@@ -752,6 +766,17 @@ func compileAssignStmtRight(context *funcContext, stmt *ast.AssignStmt, reg int,
 			expr = stmt.Rhs[namesassigned]
 		}
 		idx := reg
+		_, logical := expr.(*ast.LogicalOpExpr)
+		if lennames > 1 || lenexprs > 1 || logical && ec.ctype == ecLocal {
+			// Every expression is evaluated before anything is assigned, so each value
+			// waits in a register of its own. An "and" or "or" needs one too: where it
+			// stops early, it leaves its value there and not in the local.
+			reg += compileExpr(context, reg, expr, ecnone(0))
+			ac.valuerk = idx
+			ac.needmove = true
+			namesassigned += 1
+			continue
+		}
 		reginc := compileExpr(context, reg, expr, ec)
 		if ec.ctype == ecTable {
 			if _, ok := expr.(*ast.LogicalOpExpr); !ok {
